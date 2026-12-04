@@ -64,10 +64,39 @@ type Photo struct {
 	Sidecars []string
 	Mark     Mark
 	Rating   int // 0-5
+
+	AI   *AIReview // the local model's last verdict, if it has seen the photo
+	ByAI bool      // Mark and Rating came from AI and the user hasn't touched them since
+}
+
+// AIReview is a local vision model's first opinion of a photo.
+type AIReview struct {
+	Rating int    `json:"rating"`
+	Keep   bool   `json:"keep"`
+	Reason string `json:"reason,omitempty"`
+	Model  string `json:"model,omitempty"`
 }
 
 func (p *Photo) Files() []string {
 	return append([]string{p.Name}, p.Sidecars...)
+}
+
+// Decided reports whether the user has marked or rated the photo themselves.
+// The AI review leaves such photos alone.
+func (p *Photo) Decided() bool {
+	return !p.ByAI && (p.Mark != Unmarked || p.Rating != 0)
+}
+
+// ApplyAI records the model's verdict and adopts it as the photo's mark and
+// rating, flagged as the AI's until the user confirms or changes them.
+func (p *Photo) ApplyAI(v AIReview) {
+	p.AI = &v
+	p.Rating = max(1, min(5, v.Rating))
+	p.Mark = Reject
+	if v.Keep {
+		p.Mark = Pick
+	}
+	p.ByAI = true
 }
 
 type Library struct {
@@ -77,8 +106,10 @@ type Library struct {
 }
 
 type savedState struct {
-	Mark   Mark `json:"mark,omitempty"`
-	Rating int  `json:"rating,omitempty"`
+	Mark   Mark      `json:"mark,omitempty"`
+	Rating int       `json:"rating,omitempty"`
+	AI     *AIReview `json:"ai,omitempty"`
+	ByAI   bool      `json:"byAI,omitempty"`
 }
 
 // Open scans dir (non-recursively) and restores earlier decisions.
@@ -156,7 +187,7 @@ func (l *Library) load() error {
 	}
 	for _, p := range l.Photos {
 		if s, ok := state[p.Name]; ok {
-			p.Mark, p.Rating = s.Mark, s.Rating
+			p.Mark, p.Rating, p.AI, p.ByAI = s.Mark, s.Rating, s.AI, s.ByAI
 		}
 	}
 	return nil
@@ -166,8 +197,8 @@ func (l *Library) load() error {
 func (l *Library) Save() error {
 	state := map[string]savedState{}
 	for _, p := range l.Photos {
-		if p.Mark != Unmarked || p.Rating != 0 {
-			state[p.Name] = savedState{p.Mark, p.Rating}
+		if p.Mark != Unmarked || p.Rating != 0 || p.AI != nil {
+			state[p.Name] = savedState{p.Mark, p.Rating, p.AI, p.ByAI}
 		}
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
@@ -205,6 +236,32 @@ func (l *Library) Counts() (picks, rejects, unmarked int) {
 		}
 	}
 	return
+}
+
+// CountByAI returns how many photos carry a mark from the AI review that the
+// user hasn't confirmed, and how many of those have mark m (any mark if m is
+// Unmarked).
+func (l *Library) CountByAI(m Mark) int {
+	n := 0
+	for _, p := range l.Photos {
+		if p.ByAI && (m == Unmarked || p.Mark == m) {
+			n++
+		}
+	}
+	return n
+}
+
+// ClearAI undoes the AI review's unconfirmed decisions: those photos go back
+// to unmarked and unrated, and forget the verdict. It returns how many.
+func (l *Library) ClearAI() int {
+	n := 0
+	for _, p := range l.Photos {
+		if p.ByAI {
+			p.Mark, p.Rating, p.AI, p.ByAI = Unmarked, 0, nil, false
+			n++
+		}
+	}
+	return n
 }
 
 // Transfer moves (or, with copy set, copies) every photo marked m, with its

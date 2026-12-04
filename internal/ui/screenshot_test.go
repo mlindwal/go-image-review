@@ -113,6 +113,17 @@ func TestScreenshots(t *testing.T) {
 	shot("6-done")
 	dismiss()
 
+	// Pretend a local model has reviewed a few photos.
+	for i, p := range r.lib.Photos[:min(3, len(r.lib.Photos))] {
+		p.ApplyAI(library.AIReview{Rating: 4 - i, Keep: i < 2, Reason: "Sharp eyes, soft background"})
+	}
+	r.setFilter(showAI)
+	shot("12-ai-check")
+	r.showAIDialog() // no server in tests: shows how it explains that
+	shot("13-ai-dialog")
+	dismiss()
+	r.setFilter(showAll)
+
 	// Back to the welcome screen, with this folder and an unplugged card listed.
 	r.setRecent(append(r.recent(), recentFolder{Dir: "/Volumes/SD_CARD/DCIM/100MSDCF", Opened: time.Now().Add(-50 * time.Hour)}))
 	r.closeFolder()

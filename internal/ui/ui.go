@@ -30,9 +30,10 @@ const (
 	showUnmarked
 	showPicks
 	showRejects
+	showAI // AI decisions the user hasn't checked yet
 )
 
-var filterNames = []string{"All", "Unmarked", "Picks", "Rejects"}
+var filterNames = []string{"All", "Unmarked", "Picks", "Rejects", "By AI"}
 
 var shortcuts = []struct {
 	keys []string
@@ -69,6 +70,7 @@ type reviewer struct {
 	dockShown bool
 	copyMode  bool // copy picks/rejects out instead of moving them
 	version   string
+	ai        *aiRun // the AI review in progress (see ai.go)
 
 	// recent folders (see recent.go)
 	mainMenu   *fyne.MainMenu
@@ -91,6 +93,7 @@ type reviewer struct {
 	modeBtns   []*widget.Button // Move | Copy
 	picksBtn   *widget.Button
 	rejectsBtn *widget.Button
+	aiBtn      *widget.Button
 	actions    fyne.CanvasObject
 	progress   *progressBar
 	position   *canvas.Text
@@ -124,6 +127,8 @@ type reviewer struct {
 	dockChips    *fyne.Container
 	dockExposure *canvas.Text
 	dockGear     *canvas.Text
+	dockAI       *canvas.Text // the AI's verdict and reason
+	dockAIRow    *fyne.Container
 }
 
 // Run opens the main window, showing dir unless it is empty, and blocks
@@ -245,7 +250,9 @@ func (r *reviewer) buildToolbar() *fyne.Container {
 	modeSeg := panel(container.New(layout.NewCustomPaddedHBoxLayout(2), modes...), colBg, 10, 3, 3)
 	r.picksBtn = widget.NewButtonWithIcon("", tinted(iconCheck, theme.ColorNameSuccess), func() { r.confirmTransfer(library.Pick) })
 	r.rejectsBtn = widget.NewButtonWithIcon("", tinted(iconCross, theme.ColorNameError), func() { r.confirmTransfer(library.Reject) })
-	r.actions = container.NewHBox(container.NewCenter(modeSeg), container.NewCenter(r.picksBtn), container.NewCenter(r.rejectsBtn))
+	r.aiBtn = widget.NewButtonWithIcon("AI review", tinted(iconSparkle, theme.ColorNamePrimary), r.aiButtonTapped)
+	r.actions = container.NewHBox(container.NewCenter(r.aiBtn), container.NewCenter(modeSeg),
+		container.NewCenter(r.picksBtn), container.NewCenter(r.rejectsBtn))
 
 	help := widget.NewButtonWithIcon("", theme.HelpIcon(), r.showHelp)
 	help.Importance = widget.LowImportance
@@ -378,10 +385,15 @@ func (r *reviewer) buildDock() fyne.CanvasObject {
 	r.dockChips = container.New(layout.NewCustomPaddedHBoxLayout(4))
 	r.dockExposure = text("", colText, 12, false)
 	r.dockGear = text("", colMuted, 11, false)
+	r.dockAI = text("", colAccent, 11, false)
+	aiIcon := canvas.NewImageFromResource(tinted(iconSparkle, theme.ColorNamePrimary))
+	aiIcon.SetMinSize(fyne.NewSquareSize(12))
+	r.dockAIRow = container.New(layout.NewCustomPaddedHBoxLayout(5), container.NewCenter(aiIcon), r.dockAI)
+	r.dockAIRow.Hide()
 	minWidth := canvas.NewRectangle(color.Transparent)
 	minWidth.SetMinSize(fyne.NewSize(380, 0))
 	info := container.NewStack(minWidth, container.New(layout.NewCustomPaddedVBoxLayout(3),
-		container.NewHBox(r.dockName, container.NewCenter(r.dockChips)), r.dockExposure, r.dockGear))
+		container.NewHBox(r.dockName, container.NewCenter(r.dockChips)), r.dockExposure, r.dockGear, r.dockAIRow))
 
 	vsep := func() fyne.CanvasObject {
 		sep := canvas.NewRectangle(colBorder)
@@ -466,6 +478,7 @@ func (r *reviewer) openDir(dir string) {
 		return
 	}
 	r.flushPosition() // of the folder being left
+	r.stopAIReview()
 	resume := r.resumePoint(lib)
 	r.setRecent(withRecent(r.recent(), dir, time.Now()))
 	r.lib = lib
@@ -497,6 +510,7 @@ func (r *reviewer) closeFolder() {
 		return
 	}
 	r.flushPosition()
+	r.stopAIReview()
 	r.setZoom(false)
 	r.lib, r.view, r.index, r.cur = nil, nil, map[*library.Photo]int{}, 0
 	r.list.Refresh()
@@ -532,6 +546,8 @@ func (r *reviewer) matches(p *library.Photo) bool {
 		return p.Mark == library.Pick
 	case showRejects:
 		return p.Mark == library.Reject
+	case showAI:
+		return p.ByAI
 	}
 	return true
 }
@@ -580,17 +596,26 @@ func (r *reviewer) updateCounts() {
 	}
 	picks, rejects, unmarked := r.lib.Counts()
 	total := len(r.lib.Photos)
-	for i, n := range []int{total, unmarked, picks, rejects} {
+	byAI := r.lib.CountByAI(library.Unmarked)
+	for i, n := range []int{total, unmarked, picks, rejects, byAI} {
 		b := r.filterBtns[i]
 		b.SetText(fmt.Sprintf("%s  %d", filterNames[i], n))
 		b.Importance = widget.LowImportance
 		if filter(i) == r.filter {
 			b.Importance = widget.MediumImportance
 		}
+		if filter(i) == showAI && n == 0 && r.filter != showAI {
+			b.Hide() // only there while there is something to check
+		} else {
+			b.Show()
+		}
 		b.Refresh()
 	}
 	r.progress.Set(picks, rejects, total)
 	r.subtitle.Text = fmt.Sprintf("%d photos  ·  %d reviewed", total, total-unmarked)
+	if byAI > 0 {
+		r.subtitle.Text += fmt.Sprintf("  ·  %d by AI to check", byAI)
+	}
 	r.subtitle.Refresh()
 	for i, b := range r.modeBtns {
 		b.Importance = widget.LowImportance
@@ -683,7 +708,9 @@ func (r *reviewer) setMark(m library.Mark) {
 		return
 	}
 	_, _, before := r.lib.Counts()
+	aiBefore := r.lib.CountByAI(library.Unmarked)
 	p.Mark = m
+	p.ByAI = false // the user has checked it
 	r.save()
 	switch m {
 	case library.Pick:
@@ -695,6 +722,8 @@ func (r *reviewer) setMark(m library.Mark) {
 	r.rebuildView(p, m != library.Unmarked)
 	if _, _, after := r.lib.Counts(); before > 0 && after == 0 {
 		r.celebrate()
+	} else if aiBefore > 0 && r.lib.CountByAI(library.Unmarked) == 0 && r.ai == nil {
+		r.toast.show("All AI decisions checked")
 	}
 }
 
@@ -704,9 +733,17 @@ func (r *reviewer) rate(n int) {
 		return
 	}
 	p.Rating = n
+	wasAI := p.ByAI
+	p.ByAI = false // the user has checked it
 	r.save()
 	r.stars.SetRating(n)
 	r.refreshPhoto(p)
+	if wasAI {
+		// It stays in the By AI view until the user moves on, so they can
+		// still pick or reject it.
+		r.updateCounts()
+		r.updateDock(p)
+	}
 }
 
 func (r *reviewer) save() {
@@ -740,6 +777,8 @@ func (r *reviewer) show() {
 			r.viewerMsg.Text = "No JPEG or PNG photos in this folder."
 		case r.filter == showUnmarked:
 			r.viewerMsg.Text = "Nothing left to review. Nice work!"
+		case r.filter == showAI:
+			r.viewerMsg.Text = "No AI decisions left to check."
 		default:
 			r.viewerMsg.Text = "No " + strings.ToLower(filterNames[r.filter]) + " yet."
 		}
@@ -847,19 +886,41 @@ func (r *reviewer) updateDock(p *library.Photo) {
 	r.stars.SetRating(p.Rating)
 
 	r.pickBtn.Importance, r.rejectBtn.Importance = widget.MediumImportance, widget.MediumImportance
+	prefix := ""
+	if p.ByAI {
+		prefix = "AI "
+	}
 	switch p.Mark {
 	case library.Pick:
 		r.pickBtn.Importance = widget.SuccessImportance
-		r.showBadge(colPick, iconCheck, theme.ColorNameForegroundOnSuccess, "PICK")
+		r.showBadge(colPick, iconCheck, theme.ColorNameForegroundOnSuccess, prefix+"PICK")
 	case library.Reject:
 		r.rejectBtn.Importance = widget.DangerImportance
-		r.showBadge(colReject, iconCross, theme.ColorNameForegroundOnError, "REJECT")
+		r.showBadge(colReject, iconCross, theme.ColorNameForegroundOnError, prefix+"REJECT")
 	default:
 		r.badge.Hide()
 	}
+	r.updateDockAI(p)
 	r.pickBtn.Refresh()
 	r.rejectBtn.Refresh()
 	r.overlay.Refresh()
+}
+
+// updateDockAI shows the AI's verdict under the camera data, and keeps the
+// photo clear of the dock when that changes its height.
+func (r *reviewer) updateDockAI(p *library.Photo) {
+	shown := r.dockAIRow.Visible()
+	if p.AI == nil {
+		r.dockAIRow.Hide()
+	} else {
+		r.dockAI.Text = aiSummary(p.AI)
+		r.dockAI.Refresh()
+		r.dockAIRow.Show()
+	}
+	if shown != r.dockAIRow.Visible() && r.imageArea != nil {
+		r.imageArea.Layout = r.imageInsets()
+		relayout(r.imageArea)
+	}
 }
 
 func (r *reviewer) showBadge(c color.NRGBA, icon fyne.Resource, fg fyne.ThemeColorName, label string) {
@@ -1049,6 +1110,13 @@ func (r *reviewer) confirmTransfer(m library.Mark) {
 		msg = fmt.Sprintf("Move %s RAW/sidecar files\ninto %s?\n\n"+
 			"Nothing is deleted; you can move them back at any time.", what, where)
 	}
+	if k := r.lib.CountByAI(m); k > 0 {
+		verb := "were"
+		if k == 1 {
+			verb = "was"
+		}
+		msg += fmt.Sprintf("\n\n%d of them %s chosen by the AI and not checked yet.", k, verb)
+	}
 	d := dialog.NewConfirm(r.transferLabel(m, n), msg, func(ok bool) {
 		if ok {
 			r.transfer(m)
@@ -1060,6 +1128,7 @@ func (r *reviewer) confirmTransfer(m library.Mark) {
 }
 
 func (r *reviewer) transfer(m library.Mark) {
+	r.stopAIReview() // it would be reviewing files that are about to move
 	n := r.lib.Count(m)
 	done, err := r.lib.Transfer(m, r.copyMode)
 	past := "Moved"

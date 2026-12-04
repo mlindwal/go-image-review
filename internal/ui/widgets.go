@@ -152,6 +152,8 @@ type thumbItem struct {
 	well      *canvas.Rectangle // placeholder while the thumbnail loads
 	badgeBg   *canvas.Circle
 	badgeIcon *canvas.Image
+	aiBg      *canvas.Circle // marks a decision the AI made and the user hasn't checked
+	aiIcon    *canvas.Image
 	name      *canvas.Text
 	stars     [5]*canvas.Image
 }
@@ -163,6 +165,8 @@ func newThumbItem() *thumbItem {
 		well:      roundedRect(colRaised, 6),
 		badgeBg:   canvas.NewCircle(colPick),
 		badgeIcon: canvas.NewImageFromResource(nil),
+		aiBg:      canvas.NewCircle(withAlpha(colBg, 0xd8)),
+		aiIcon:    canvas.NewImageFromResource(tinted(iconSparkle, theme.ColorNamePrimary)),
 		name:      text("", colMuted, 11, false),
 	}
 	t.img.FillMode = canvas.ImageFillStretch
@@ -182,6 +186,7 @@ func (t *thumbItem) set(p *library.Photo, thumb image.Image) {
 	t.name.Color = colMuted
 	t.ring.StrokeColor = color.Transparent
 	t.badgeBg.Hidden, t.badgeIcon.Hidden = true, true
+	t.aiBg.Hidden, t.aiIcon.Hidden = !p.ByAI, !p.ByAI
 	switch p.Mark {
 	case library.Pick:
 		t.ring.StrokeColor = colPick
@@ -202,7 +207,7 @@ func (t *thumbItem) set(p *library.Photo, thumb image.Image) {
 }
 
 func (t *thumbItem) CreateRenderer() fyne.WidgetRenderer {
-	objs := []fyne.CanvasObject{t.well, t.img, t.ring, t.badgeBg, t.badgeIcon, t.name}
+	objs := []fyne.CanvasObject{t.well, t.img, t.ring, t.badgeBg, t.badgeIcon, t.aiBg, t.aiIcon, t.name}
 	for _, s := range t.stars {
 		objs = append(objs, s)
 	}
@@ -245,6 +250,11 @@ func (r *thumbRenderer) Layout(size fyne.Size) {
 	t.badgeBg.Resize(fyne.NewSquareSize(badge))
 	t.badgeIcon.Move(bpos.AddXY(4, 4))
 	t.badgeIcon.Resize(fyne.NewSquareSize(badge - 8))
+	apos := pos.AddXY(5, 5)
+	t.aiBg.Move(apos)
+	t.aiBg.Resize(fyne.NewSquareSize(badge))
+	t.aiIcon.Move(apos.AddXY(3, 3))
+	t.aiIcon.Resize(fyne.NewSquareSize(badge - 6))
 
 	captionY := float32(thumbPad + thumbH + 6)
 	t.name.Move(fyne.NewPos(thumbPad+2, captionY))

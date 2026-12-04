@@ -6,6 +6,11 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+- AI review: a vision model on your own machine (Ollama, LM Studio or any
+  OpenAI-compatible server) rates unreviewed photos 1–5 and picks or rejects
+  them. Its decisions are tagged until you confirm them, listed under the new
+  By AI filter, and can be undone in one go. Photos you've decided on are left
+  alone.
 - Recent folders on the welcome screen, with a thumbnail, progress and when
   each was last opened; unavailable folders (an unplugged card) are marked.
 - Reopening a folder resumes at the photo you were last on.

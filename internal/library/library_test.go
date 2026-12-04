@@ -178,3 +178,49 @@ func TestCopyRefusesDifferentExistingFile(t *testing.T) {
 		t.Error("existing file was overwritten")
 	}
 }
+
+func TestAIDecisions(t *testing.T) {
+	dir := t.TempDir()
+	touch(t, dir, "a.jpg", "b.jpg", "c.jpg")
+
+	lib, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, c := lib.Photos[0], lib.Photos[1], lib.Photos[2]
+	c.Rating = 3 // the user's own rating
+	if a.Decided() || b.Decided() || !c.Decided() {
+		t.Fatal("only c should count as decided")
+	}
+	a.ApplyAI(AIReview{Rating: 4, Keep: true, Reason: "sharp", Model: "m"})
+	b.ApplyAI(AIReview{Rating: 9, Keep: false, Reason: "blurry"})
+	if a.Mark != Pick || a.Rating != 4 || b.Mark != Reject || b.Rating != 5 {
+		t.Errorf("after ApplyAI: a = %+v, b = %+v", a, b)
+	}
+	if a.Decided() || lib.CountByAI(Unmarked) != 2 || lib.CountByAI(Pick) != 1 {
+		t.Error("AI decisions should stay unconfirmed")
+	}
+	if err := lib.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	lib, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b = lib.Photos[0], lib.Photos[1]
+	if !a.ByAI || a.AI == nil || a.AI.Reason != "sharp" || a.AI.Model != "m" || a.Mark != Pick {
+		t.Fatalf("AI decision not restored: %+v", a)
+	}
+
+	b.ByAI = false // the user confirmed b
+	if n := lib.ClearAI(); n != 1 {
+		t.Errorf("ClearAI undid %d decisions, want 1", n)
+	}
+	if a.Mark != Unmarked || a.Rating != 0 || a.AI != nil || a.ByAI {
+		t.Errorf("a after ClearAI = %+v", a)
+	}
+	if b.Mark != Reject || b.AI == nil {
+		t.Errorf("ClearAI touched a confirmed decision: %+v", b)
+	}
+}

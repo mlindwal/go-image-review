@@ -24,6 +24,10 @@ move or copy the results into their own folders. Written in Go with
   compare a burst.
 - **Filters** for all, unmarked, picks and rejects, with live counts and a
   progress bar.
+- **AI first pass** (optional): a vision model running on your own machine
+  rates the photos you haven't got to yet and picks or rejects them. Its
+  calls are flagged until you confirm or overrule them. See
+  [AI review](#ai-review).
 - **RAW + JPEG aware**: `IMG_0042.CR3` or `.xmp` files travel with
   `IMG_0042.JPG`.
 - **Move or copy** picks to `_picks/` and rejects to `_rejected/`. Copy mode
@@ -83,6 +87,32 @@ picking more only adds the new photos.
 
 Decisions are stored in `.image-review.json` inside the photo folder.
 
+### AI review
+
+Image Review can ask a local vision model for a first opinion on every photo
+you haven't marked or rated yet: a 1–5 rating and whether to keep it. The
+photos stay on your machine.
+
+1. Install [Ollama](https://ollama.com) (or [LM Studio](https://lmstudio.ai))
+   and download a model that can see images, for example
+   `ollama pull gemma3` or `ollama pull qwen2.5vl`.
+2. Click **AI review** in the toolbar. The server defaults to Ollama's
+   `http://localhost:11434/v1`; for LM Studio use `http://localhost:1234/v1`.
+   Choose the model, and optionally add notes for the shoot ("wedding: prefer
+   open eyes and natural smiles").
+3. Click **Review *n* photos**. Verdicts appear as they come in; you can keep
+   browsing, and the button turns into **Stop AI** while it runs.
+
+The AI's picks and rejects carry an **AI** tag on the thumbnail and in the
+viewer badge, and the dock shows its reasoning. The **By AI** filter lists the
+ones you haven't checked: press **P** or **X** to agree or overrule (or change
+the rating) and the tag goes away. Photos you've already marked or rated are
+never touched, the AI never moves files, and **AI review → Undo unchecked**
+puts back everything you haven't confirmed.
+
+Any server with an OpenAI-compatible chat API that accepts images will work.
+Each photo is sent at 1024 px on the long edge.
+
 ## Limitations
 
 - RAW files are only shown when a JPEG with the same name sits next to them
@@ -90,6 +120,9 @@ Decisions are stored in `.image-review.json` inside the photo folder.
 - Only standard EXIF tags are decoded. Camera makers' private data (shutter
   count, focus point and so on) is not.
 - Moving or copying runs in the foreground, so very large batches pause the UI.
+- The AI review looks at one photo at a time, so it can't pick the best frame
+  of a burst, and small local models are rough judges of taste. Treat it as a
+  first pass.
 
 ## Building
 
@@ -113,6 +146,7 @@ make help       # everything else
 ```
 cmd/image-review/   entry point: flags, version, app start-up
 internal/library/   scanning a folder, marks and ratings, moving and copying
+internal/llm/       asking a local vision model for a rating (OpenAI-compatible API)
 internal/photo/     decoding, thumbnails and EXIF
 internal/ui/        the Fyne interface: theme, widgets, viewer and dialogs
 assets/             app icon (icon.svg is the source of Icon.png)
