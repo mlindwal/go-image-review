@@ -1,0 +1,11 @@
+# Build output
+/bin/
+/dist/
+*.app
+*.exe
+*.tar.xz
+
+# Review state, in case someone tests on a folder inside the repo
+.image-review.json
+
+.DS_Store

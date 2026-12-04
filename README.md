@@ -1,0 +1,138 @@
+# Image Review
+
+[![CI](https://github.com/mlindwal/go-image-review/actions/workflows/ci.yml/badge.svg)](https://github.com/mlindwal/go-image-review/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+A fast, keyboard-driven desktop app for culling the photos from a shoot. Step
+through a folder, pick the keepers, reject the rest, check focus at 100%, then
+move or copy the results into their own folders. Written in Go with
+[Fyne](https://fyne.io); runs on macOS, Linux and Windows.
+
+<!-- Add a screenshot once you have one of your own photos:
+     make screenshots PHOTOS=path/to/jpegs, then uncomment:
+![Image Review](docs/screenshots/2-review.png)
+-->
+
+## Features
+
+- **Filmstrip** of thumbnails: picks get a green ring, rejects are dimmed,
+  and star ratings show under each one.
+- **Pick, reject and rate** with single keys. Picking or rejecting moves
+  straight on to the next photo.
+- **Check focus at 100%**: double-click a spot to zoom in there, then drag to
+  pan. The zoom position is kept as you move between photos, so you can
+  compare a burst.
+- **Filters** for all, unmarked, picks and rejects, with live counts and a
+  progress bar.
+- **RAW + JPEG aware**: `IMG_0042.CR3` or `.xmp` files travel with
+  `IMG_0042.JPG`.
+- **Move or copy** picks to `_picks/` and rejects to `_rejected/`. Copy mode
+  leaves the original folder untouched.
+- **EXIF**: shutter, aperture, ISO, focal length, camera and lens in the dock,
+  plus a searchable sheet with every tag.
+- **Pick up where you left off**: recent folders are listed when the app
+  starts and in **File → Open Recent**, with how far you got. Reopening one
+  returns you to the photo you were on.
+- **Safe by design**: nothing is ever deleted or overwritten, and decisions
+  are saved as you go, so you can close the app and carry on later.
+
+## Install
+
+Download the app for your system from the
+[latest release](https://github.com/mlindwal/go-image-review/releases/latest).
+
+- **macOS**: unzip and move *Image Review* to Applications. The app isn't
+  signed yet, so the first time, right-click it and choose **Open**.
+- **Windows**: run `image-review-…-windows-amd64.exe`.
+- **Linux**: extract the `.tar.xz` and run `sudo make install` inside it.
+
+Or install from source with Go 1.26 or newer and a C compiler (see
+[Building](#building)):
+
+```sh
+go install github.com/mlindwal/go-image-review/cmd/image-review@latest
+```
+
+## Usage
+
+```sh
+image-review ~/Pictures/2026-10-25-shoot
+```
+
+Or start the app and drop a folder onto the window, pick one from the recent
+list, or use **File → Open Folder…** (⌘O / Ctrl+O). **File → Close Folder**
+(⇧⌘W) returns to the recent list.
+
+| Key                  | Action                                        |
+|----------------------|-----------------------------------------------|
+| → ↓ Space / ← ↑      | next / previous photo                         |
+| Home / End           | first / last photo                            |
+| P                    | pick, then go to the next photo               |
+| X                    | reject, then go to the next photo             |
+| U                    | clear the mark                                |
+| 1–5, 0               | star rating, 0 clears it                      |
+| Z / Esc              | zoom to 100% / back to fit                    |
+| E                    | all EXIF data for the photo                   |
+| I                    | show / hide the info dock                     |
+| ?                    | all shortcuts                                 |
+
+When you are done, use **Move/Copy *n* picks** or **Move/Copy *n* rejects** in
+the toolbar. The **Move | Copy** switch decides whether photos leave the
+folder. Copies keep their original timestamps, and copying again after
+picking more only adds the new photos.
+
+Decisions are stored in `.image-review.json` inside the photo folder.
+
+## Limitations
+
+- RAW files are only shown when a JPEG with the same name sits next to them
+  (shoot RAW+JPEG).
+- Only standard EXIF tags are decoded. Camera makers' private data (shutter
+  count, focus point and so on) is not.
+- Moving or copying runs in the foreground, so very large batches pause the UI.
+
+## Building
+
+Fyne uses cgo, so you need Go 1.26+ and a C compiler:
+
+- **macOS**: Xcode command line tools (`xcode-select --install`).
+- **Linux**: `gcc`, `libgl1-mesa-dev` and `xorg-dev` (Debian/Ubuntu names).
+- **Windows**: a MinGW-w64 GCC, for example from MSYS2.
+
+```sh
+make            # build bin/image-review
+make run DIR=~/Pictures/shoot
+make test       # tests with the race detector
+make lint       # gofmt, go vet, staticcheck, govulncheck
+make package    # native app bundle in dist/
+make help       # everything else
+```
+
+### Project layout
+
+```
+cmd/image-review/   entry point: flags, version, app start-up
+internal/library/   scanning a folder, marks and ratings, moving and copying
+internal/photo/     decoding, thumbnails and EXIF
+internal/ui/        the Fyne interface: theme, widgets, viewer and dialogs
+assets/             app icon (icon.svg is the source of Icon.png)
+```
+
+### Releasing
+
+1. Update `CHANGELOG.md`.
+2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+3. The Release workflow builds the app on macOS, Linux and Windows and
+   attaches it to a draft release. Review the draft, then publish it.
+
+## Credits
+
+Built with [Fyne](https://fyne.io) (BSD-3-Clause),
+[imaging](https://github.com/disintegration/imaging) (MIT) and
+[goexif](https://github.com/rwcarlsen/goexif) (BSD-2-Clause). The icons are
+based on [Material Design icons](https://github.com/google/material-design-icons)
+by Google (Apache License 2.0).
+
+## License
+
+[MIT](LICENSE)

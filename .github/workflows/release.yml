@@ -1,0 +1,63 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 creates a draft GitHub release with the app
+# built natively for macOS, Linux and Windows. Review it, then publish.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Create draft release
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    needs: create
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            asset: macos-arm64
+          - os: ubuntu-latest
+            asset: linux-amd64
+          - os: windows-latest
+            asset: windows-amd64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the Makefile derives the version and build number from git
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - name: Install Fyne build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev
+      - name: Install make
+        if: runner.os == 'Windows'
+        run: command -v make || choco install make -y --no-progress
+      - run: make package
+      - name: Upload to the release
+        run: |
+          name="image-review-${GITHUB_REF_NAME}-${{ matrix.asset }}"
+          cd dist
+          case "$RUNNER_OS" in
+            macOS)   ditto -c -k --keepParent "Image Review.app" "$name.zip" ;;
+            Linux)   mv "Image Review.tar.xz" "$name.tar.xz" ;;
+            Windows) mv "Image Review.exe" "$name.exe" ;;
+          esac
+          gh release upload "$GITHUB_REF_NAME" "$name".*
+        env:
+          GH_TOKEN: ${{ github.token }}
