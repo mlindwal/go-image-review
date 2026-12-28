@@ -17,7 +17,7 @@ jobs:
         with:
           go-version: stable
       - name: Install Fyne build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
       - run: make lint
 
   test:
@@ -41,7 +41,7 @@ jobs:
           go-version: ${{ matrix.go }}
       - name: Install Fyne build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
       - run: go build ./...
       # The race detector is slow and finicky on Windows runners.
       - run: go test ${{ runner.os != 'Windows' && '-race' || '' }} ./...

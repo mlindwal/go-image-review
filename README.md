@@ -154,7 +154,8 @@ Each photo is sent at 1024 px on the long edge.
 Fyne uses cgo, so you need Go 1.26+ and a C compiler:
 
 - **macOS**: Xcode command line tools (`xcode-select --install`).
-- **Linux**: `gcc`, `libgl1-mesa-dev` and `xorg-dev` (Debian/Ubuntu names).
+- **Linux**: `gcc`, `libgl1-mesa-dev`, `xorg-dev`, `libwayland-dev` and
+  `libxkbcommon-dev` (Debian/Ubuntu names).
 - **Windows**: a MinGW-w64 GCC, for example from MSYS2.
 
 ```sh
