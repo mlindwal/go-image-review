@@ -31,21 +31,27 @@ const (
 	prefAIURL      = "aiServerURL"
 	prefAIModel    = "aiModel"
 	prefAIGuidance = "aiGuidance"
+	prefAIFollow   = "aiFollow"
 
-	aiPhotoTimeout = 5 * time.Minute // generous: the first request also loads the model
-	aiMaxStreak    = 3               // consecutive model failures before giving up
+	aiPhotoTimeout = 5 * time.Minute         // generous: the first request also loads the model
+	aiMaxStreak    = 3                       // consecutive model failures before giving up
+	aiFollowDwell  = 2200 * time.Millisecond // time to see a verdict before following on
 )
 
 // aiRun is an AI review in progress. Its counters are only touched on the UI
 // goroutine.
 type aiRun struct {
-	cancel context.CancelFunc
-	lib    *library.Library
-	total  int
-	done   int
-	picks  int
-	reject int
-	failed int
+	cancel  context.CancelFunc
+	lib     *library.Library
+	targets []*library.Photo
+	current *library.Photo // being reviewed right now
+	follow  bool           // keep the viewer on the photo being reviewed
+	shown   time.Time      // when a verdict last landed on the photo on screen
+	total   int
+	done    int
+	picks   int
+	reject  int
+	failed  int
 }
 
 // aiTargets are the photos the AI may review: those the user hasn't marked or
@@ -71,18 +77,36 @@ func (r *reviewer) aiButtonTapped() {
 	r.showAIDialog()
 }
 
-func (r *reviewer) updateAIButton() {
-	if r.aiBtn == nil {
-		return
-	}
+// updateAIStatus updates the toolbar button and the AI line in the dock.
+func (r *reviewer) updateAIStatus() {
 	if r.ai == nil {
-		r.aiBtn.SetText("AI review")
+		r.aiBtn.Text, r.aiBtn.Detail, r.aiBtn.Kind = "AI review", "", btnTintAI
 		r.aiBtn.SetIcon(tinted(iconSparkle, theme.ColorNamePrimary))
 	} else {
-		r.aiBtn.SetText(fmt.Sprintf("Stop AI  %d/%d", r.ai.done, r.ai.total))
+		r.aiBtn.Text, r.aiBtn.Detail, r.aiBtn.Kind = "Stop AI", fmt.Sprintf("%d/%d", r.ai.done, r.ai.total), btnNormal
 		r.aiBtn.SetIcon(theme.MediaStopIcon())
 	}
 	r.toolbar.Refresh() // the label changed width
+	if p := r.current(); p != nil {
+		r.updateDockAI(p)
+		r.overlay.Refresh() // the dock's width follows its text
+	}
+}
+
+// aiLayout reports whether the viewer is laid out for the AI review: while
+// one runs, and in folders it has reviewed before.
+func (r *reviewer) aiLayout() bool {
+	if r.ai != nil {
+		return true
+	}
+	if r.lib != nil {
+		for _, p := range r.lib.Photos {
+			if p.AI != nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // showAIDialog sets up and starts a review: server, model, the
@@ -138,10 +162,11 @@ func (r *reviewer) showAIDialog() {
 	}
 	scope := widget.NewLabel(note)
 	scope.Wrapping = fyne.TextWrapWord
+	follow := widget.NewCheck("Follow along in the viewer as photos are reviewed", nil)
+	follow.Checked = prefs.BoolWithFallback(prefAIFollow, true)
 
 	var d *dialog.CustomDialog
-	start := widget.NewButtonWithIcon("", tinted(iconSparkle, theme.ColorNameForegroundOnPrimary), nil)
-	start.Importance = widget.HighImportance
+	start := newButton("", iconSparkle, btnPrimary, nil)
 	update = func() {
 		n := len(r.aiTargets(redo.Checked))
 		start.SetText(fmt.Sprintf("Review %d photo%s", n, plural(n)))
@@ -186,8 +211,7 @@ func (r *reviewer) showAIDialog() {
 		}()
 	}
 	server.OnSubmitted = func(string) { fetch() }
-	refresh := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), fetch)
-	refresh.Importance = widget.LowImportance
+	refresh := newButton("", theme.ViewRefreshIcon(), btnQuiet, fetch)
 
 	start.OnTapped = func() {
 		c := &llm.Client{
@@ -198,9 +222,10 @@ func (r *reviewer) showAIDialog() {
 		prefs.SetString(prefAIURL, c.BaseURL)
 		prefs.SetString(prefAIModel, c.Model)
 		prefs.SetString(prefAIGuidance, c.Guidance)
+		prefs.SetBool(prefAIFollow, follow.Checked)
 		targets := r.aiTargets(redo.Checked)
 		d.Hide()
-		r.startAIReview(c, targets)
+		r.startAIReview(c, targets, follow.Checked)
 	}
 
 	label := func(s string) fyne.CanvasObject {
@@ -214,19 +239,18 @@ func (r *reviewer) showAIDialog() {
 		label("SERVER"), container.NewBorder(nil, nil, nil, refresh, server), hint,
 		label("MODEL"), model, status,
 		label("NOTES FOR THIS SHOOT"), guidance,
-		widget.NewSeparator(), scope, redo,
+		widget.NewSeparator(), scope, redo, follow,
 	)
 
 	buttons := []fyne.CanvasObject{}
 	if n := r.lib.CountByAI(library.Unmarked); n > 0 {
-		undo := widget.NewButton(fmt.Sprintf("Undo %d unchecked", n), func() {
+		undo := newButton(fmt.Sprintf("Undo %d unchecked", n), nil, btnQuiet, func() {
 			d.Hide()
 			r.confirmClearAI()
 		})
-		undo.Importance = widget.LowImportance
 		buttons = append(buttons, undo)
 	}
-	buttons = append(buttons, widget.NewButton("Cancel", func() { d.Hide() }), start)
+	buttons = append(buttons, newButton("Cancel", nil, btnNormal, func() { d.Hide() }), start)
 
 	d = dialog.NewCustomWithoutButtons("AI review", form, r.win)
 	d.SetButtons(buttons)
@@ -239,14 +263,14 @@ func (r *reviewer) showAIDialog() {
 // startAIReview reviews targets one at a time in the background (a local
 // model handles one image at a time anyway), applying each verdict as it
 // arrives so the user can watch, browse and correct along the way.
-func (r *reviewer) startAIReview(c *llm.Client, targets []*library.Photo) {
+func (r *reviewer) startAIReview(c *llm.Client, targets []*library.Photo, follow bool) {
 	if r.lib == nil || len(targets) == 0 {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &aiRun{cancel: cancel, lib: r.lib, total: len(targets)}
+	run := &aiRun{cancel: cancel, lib: r.lib, targets: targets, follow: follow, total: len(targets)}
 	r.ai = run
-	r.updateAIButton()
+	r.updateAIStatus()
 	r.toast.show(fmt.Sprintf("AI review started with %s", c.Model))
 
 	paths := make([]string, len(targets))
@@ -261,6 +285,7 @@ func (r *reviewer) startAIReview(c *llm.Client, targets []*library.Photo) {
 			if ctx.Err() != nil {
 				break
 			}
+			fyne.Do(func() { r.aiStarted(run, i) })
 			v, modelErr, err := reviewOne(ctx, c, path)
 			if ctx.Err() != nil {
 				break
@@ -310,7 +335,14 @@ func (r *reviewer) applyAI(run *aiRun, p *library.Photo, v llm.Verdict, err erro
 		return
 	}
 	run.done++
-	defer r.updateAIButton()
+	if run.current == p {
+		run.current = nil
+	}
+	defer func() {
+		r.refreshPhoto(p)
+		r.updateAIGlow()
+		r.updateAIStatus()
+	}()
 	if err != nil {
 		run.failed++
 		return
@@ -331,10 +363,110 @@ func (r *reviewer) applyAI(run *aiRun, p *library.Photo, v llm.Verdict, err erro
 	cur := r.current()
 	if p == cur {
 		r.updateDock(p)
+		r.flashMark(p.Mark)
+		run.shown = time.Now()
 	} else if inView != r.matches(p) {
 		// It joined or left the filtered view; keep the user on their photo.
 		r.rebuildView(cur, false)
 	}
+}
+
+// aiStarted is called as the model starts on photo i of the run.
+func (r *reviewer) aiStarted(run *aiRun, i int) {
+	if r.ai != run || r.lib != run.lib {
+		return
+	}
+	p := run.targets[i]
+	run.current = p
+	r.refreshPhoto(p)
+	if i+1 < len(run.targets) && run.follow {
+		r.preview.Prefetch(r.path(run.targets[i+1])) // so following on is instant
+	}
+	if run.follow {
+		r.followAI(run, p)
+	}
+	r.updateAIGlow()
+	r.updateAIStatus()
+}
+
+// followAI brings p on screen, after giving the user a moment to see the
+// verdict that just landed on the photo they are looking at.
+func (r *reviewer) followAI(run *aiRun, p *library.Photo) {
+	wait := aiFollowDwell - time.Since(run.shown)
+	if wait <= 0 {
+		r.goTo(p)
+		return
+	}
+	time.AfterFunc(wait, func() {
+		fyne.Do(func() {
+			if r.ai == run && run.follow && run.current == p {
+				r.goTo(p)
+			}
+		})
+	})
+}
+
+// goTo shows p, switching to the All filter if the current one hides it.
+func (r *reviewer) goTo(p *library.Photo) {
+	if r.lib == nil || p == r.current() {
+		return
+	}
+	if !r.matches(p) {
+		r.filter, r.minStars, r.maxStars = showAll, 0, 0
+		r.updateRatingControls()
+		r.updateCounts()
+	}
+	r.rebuildView(p, false)
+}
+
+// setFollow is the Follow along checkbox: keep the viewer on the photo being
+// reviewed, or let the user browse on their own.
+func (r *reviewer) setFollow(on bool) {
+	r.win.Canvas().Unfocus() // keep the keyboard shortcuts working
+	run := r.ai
+	if run == nil || run.follow == on {
+		return
+	}
+	run.follow = on
+	fyne.CurrentApp().Preferences().SetBool(prefAIFollow, on)
+	r.updateAIStatus()
+	if on && run.current != nil {
+		r.goTo(run.current)
+	}
+}
+
+func (r *reviewer) toggleFollow() {
+	if r.ai != nil {
+		r.setFollow(!r.ai.follow)
+		if r.ai.follow {
+			r.toast.show("Following the AI review")
+		}
+	}
+}
+
+// pauseFollow stops following when the user browses on their own.
+func (r *reviewer) pauseFollow() {
+	if r.ai == nil || !r.ai.follow {
+		return
+	}
+	r.ai.follow = false
+	r.updateAIStatus()
+	r.toast.show("Stopped following the AI. Press F to follow again")
+}
+
+// updateAIGlow lights up the frame while the AI looks at the photo on screen.
+func (r *reviewer) updateAIGlow() {
+	r.glow.set(r.ai != nil && r.ai.current != nil && r.ai.current == r.current() && !r.zoomed)
+}
+
+// aiEnded tidies up after a run is stopped or finishes.
+func (r *reviewer) aiEnded(run *aiRun) {
+	if p := run.current; p != nil {
+		run.current = nil
+		r.refreshPhoto(p)
+	}
+	r.updateAIGlow()
+	r.updateAIStatus()
 }
 
 func (r *reviewer) stopAIReview() {
@@ -344,7 +476,7 @@ func (r *reviewer) stopAIReview() {
 	}
 	run.cancel()
 	r.ai = nil
-	r.updateAIButton()
+	r.aiEnded(run)
 	if run.lib == r.lib {
 		r.toast.show(fmt.Sprintf("AI review stopped after %d of %d photos", run.done, run.total))
 	}
@@ -355,7 +487,7 @@ func (r *reviewer) finishAIReview(run *aiRun, fatal error) {
 		return // stopped, or the folder was closed
 	}
 	r.ai = nil
-	r.updateAIButton()
+	r.aiEnded(run)
 	if fatal != nil {
 		err := fmt.Errorf("AI review stopped: %w", fatal)
 		if run.picks+run.reject > 0 {
@@ -381,13 +513,12 @@ func (r *reviewer) finishAIReview(run *aiRun, fatal error) {
 	width.SetMinSize(fyne.NewSize(440, 0))
 
 	var d *dialog.CustomDialog
-	check := widget.NewButton("Check AI decisions", func() {
+	check := newButton("Check AI decisions", nil, btnPrimary, func() {
 		d.Hide()
 		r.setFilter(showAI)
 	})
-	check.Importance = widget.HighImportance
 	d = dialog.NewCustomWithoutButtons("AI review finished", container.NewVBox(width, body), r.win)
-	d.SetButtons([]fyne.CanvasObject{widget.NewButton("Not now", func() { d.Hide() }), check})
+	d.SetButtons([]fyne.CanvasObject{newButton("Not now", nil, btnNormal, func() { d.Hide() }), check})
 	d.Show()
 }
 

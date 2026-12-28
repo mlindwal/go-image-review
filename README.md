@@ -23,7 +23,13 @@ move or copy the results into their own folders. Written in Go with
   pan. The zoom position is kept as you move between photos, so you can
   compare a burst.
 - **Filters** for all, unmarked, picks and rejects, with live counts and a
-  progress bar.
+  progress bar, plus a star rating range (say, 3 stars or more, or 2 or
+  less to go through the weaker ones).
+- **Similar photos** are found by themselves: bursts and retakes of the same
+  moment are grouped, and identical copies of a file are flagged, so you can
+  keep the best of each.
+- **Sort** by file name, capture date (newest or oldest first) or rating
+  (highest or lowest first).
 - **AI first pass** (optional): a vision model running on your own machine
   rates the photos you haven't got to yet and picks or rejects them. Its
   calls are flagged until you confirm or overrule them. See
@@ -77,8 +83,24 @@ list, or use **File → Open Folder…** (⌘O / Ctrl+O). **File → Close Folde
 | 1–5, 0               | star rating, 0 clears it                      |
 | Z / Esc              | zoom to 100% / back to fit                    |
 | E                    | all EXIF data for the photo                   |
+| F                    | follow the AI review as it runs               |
 | I                    | show / hide the info dock                     |
 | ?                    | all shortcuts                                 |
+
+Above the filmstrip, click a star to show only photos rated that many stars
+or more (click it again to show all). Click **≥** to switch it to **≤**, at
+most that many stars, for going through the weaker ones; unrated photos are
+left out then. The sort button orders the filmstrip by file name, capture
+date or rating. Capture dates come from the
+EXIF data, or the file's date when there is none. The sort order is
+remembered; the rating filter starts afresh with each folder.
+
+When a folder opens, Image Review looks for similar photos in the
+background: shots that look nearly the same and were taken within two
+minutes of each other. Each one gets a badge with the size of its group
+(or **COPY** for a byte-for-byte duplicate of another file), the dock says
+which of the group it is, and the **Similar** filter lists the groups
+together so you can pick the best of each. Nothing is marked or moved for you.
 
 When you are done, use **Move/Copy *n* picks** or **Move/Copy *n* rejects** in
 the toolbar. The **Move | Copy** switch decides whether photos leave the
@@ -100,8 +122,11 @@ photos stay on your machine.
    `http://localhost:11434/v1`; for LM Studio use `http://localhost:1234/v1`.
    Choose the model, and optionally add notes for the shoot ("wedding: prefer
    open eyes and natural smiles").
-3. Click **Review *n* photos**. Verdicts appear as they come in; you can keep
-   browsing, and the button turns into **Stop AI** while it runs.
+3. Click **Review *n* photos**. The viewer follows along: each photo comes up
+   with a glowing rainbow frame while the model looks at it, then its verdict
+   pops up and the next one follows. Browse on your own at any time (that
+   pauses following; **F** or **Follow along** in the dock resumes it). The
+   button turns into **Stop AI** while it runs.
 
 The AI's picks and rejects carry an **AI** tag on the thumbnail and in the
 viewer badge, and the dock shows its reasoning. The **By AI** filter lists the
@@ -147,6 +172,7 @@ make help       # everything else
 cmd/image-review/   entry point: flags, version, app start-up
 internal/library/   scanning a folder, marks and ratings, moving and copying
 internal/llm/       asking a local vision model for a rating (OpenAI-compatible API)
+internal/dupes/     finding similar photos and identical copies
 internal/photo/     decoding, thumbnails and EXIF
 internal/ui/        the Fyne interface: theme, widgets, viewer and dialogs
 assets/             app icon (icon.svg is the source of Icon.png)
@@ -163,7 +189,8 @@ assets/             app icon (icon.svg is the source of Icon.png)
 
 Built with [Fyne](https://fyne.io) (BSD-3-Clause),
 [imaging](https://github.com/disintegration/imaging) (MIT) and
-[goexif](https://github.com/rwcarlsen/goexif) (BSD-2-Clause). The icons are
+[goexif](https://github.com/rwcarlsen/goexif) (BSD-2-Clause). The typeface is
+[Fira Sans](https://github.com/mozilla/Fira) (SIL Open Font License 1.1). The icons are
 based on [Material Design icons](https://github.com/google/material-design-icons)
 by Google (Apache License 2.0).
 

@@ -124,6 +124,23 @@ func TestScreenshots(t *testing.T) {
 	dismiss()
 	r.setFilter(showAll)
 
+	// An AI review in progress, following along, with the glow fully faded in.
+	run := &aiRun{cancel: func() {}, lib: r.lib, targets: r.lib.Photos, follow: true, total: len(r.lib.Photos)}
+	r.ai = run
+	r.aiStarted(run, len(r.lib.Photos)-1)
+	time.Sleep(1500 * time.Millisecond) // let the photo load so the glow fits it
+	r.glow.level = 1
+	r.glow.redraw()
+	shot("14-ai-following")
+	r.stopAIReview()
+
+	// Best first, two to four stars.
+	r.setSort(sortBest)
+	r.setRatingRange(2, 4)
+	shot("15-sorted-filtered")
+	r.setRatingRange(0, 0)
+	r.setSort(sortName)
+
 	// Back to the welcome screen, with this folder and an unplugged card listed.
 	r.setRecent(append(r.recent(), recentFolder{Dir: "/Volumes/SD_CARD/DCIM/100MSDCF", Opened: time.Now().Add(-50 * time.Hour)}))
 	r.closeFolder()
