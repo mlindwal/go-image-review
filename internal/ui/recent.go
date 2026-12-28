@@ -238,8 +238,7 @@ func (r *reviewer) newRecentRow(f recentFolder) *recentRow {
 	barWidth := canvas.NewRectangle(color.Transparent)
 	barWidth.SetMinSize(fyne.NewSize(150, 0))
 
-	forget := widget.NewButtonWithIcon("", theme.CancelIcon(), func() { r.forgetFolder(f.Dir) })
-	forget.Importance = widget.LowImportance
+	forget := newButton("", theme.CancelIcon(), btnQuiet, func() { r.forgetFolder(f.Dir) })
 
 	labels := container.New(layout.NewCustomPaddedVBoxLayout(2), row.name, row.detail)
 	right := container.New(layout.NewCustomPaddedVBoxLayout(6), row.status, container.NewStack(barWidth, row.progress))

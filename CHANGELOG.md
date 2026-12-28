@@ -6,6 +6,21 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+- Similar photo detection: bursts and retakes are grouped and identical
+  copies flagged, with a badge on each thumbnail, a note in the dock and a
+  Similar filter that keeps each group together.
+- Filter the filmstrip by a range of star ratings, and sort it by file name,
+  capture date or rating, ascending or descending.
+- Refreshed look: a neutral graphite palette with clearer contrast, a
+  mid-grey surround for judging photos, the Fira Sans typeface, and new
+  buttons and segmented filters that no longer take keyboard focus.
+- AI review: a vision model on your own machine (Ollama, LM Studio or any
+  OpenAI-compatible server) rates unreviewed photos 1–5 and picks or rejects
+  them. Its decisions are tagged until you confirm them, listed under the new
+  By AI filter, and can be undone in one go. Photos you've decided on are left
+  alone. The viewer can follow along as photos are reviewed, with an
+  animated rainbow frame around the photo the AI is looking at (F toggles
+  following).
 - Recent folders on the welcome screen, with a thumbnail, progress and when
   each was last opened; unavailable folders (an unplugged card) are marked.
 - Reopening a folder resumes at the photo you were last on.

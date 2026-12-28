@@ -3,6 +3,7 @@ package ui
 import (
 	"image"
 	"image/color"
+	"strconv"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -46,9 +47,8 @@ func panel(content fyne.CanvasObject, fill color.Color, radius, padV, padH float
 // keycap draws a key like a little physical key, for hints and help.
 func keycap(label string) fyne.CanvasObject {
 	t := text(label, colText, 11, true)
-	t.TextStyle.Monospace = true
 	bg := roundedRect(colRaised, 5)
-	bg.StrokeColor = rgb(0x3a, 0x3e, 0x45)
+	bg.StrokeColor = rgb(0x57, 0x57, 0x57)
 	bg.StrokeWidth = 1
 	return container.NewStack(bg, container.New(layout.NewCustomPaddedLayout(1, 2, 6, 6), container.NewCenter(t)))
 }
@@ -152,6 +152,11 @@ type thumbItem struct {
 	well      *canvas.Rectangle // placeholder while the thumbnail loads
 	badgeBg   *canvas.Circle
 	badgeIcon *canvas.Image
+	aiBg      *canvas.Circle // marks a decision the AI made and the user hasn't checked
+	aiIcon    *canvas.Image
+	simBg     *canvas.Rectangle // the similar-photos badge, bottom left
+	simIcon   *canvas.Image
+	simText   *canvas.Text
 	name      *canvas.Text
 	stars     [5]*canvas.Image
 }
@@ -163,6 +168,11 @@ func newThumbItem() *thumbItem {
 		well:      roundedRect(colRaised, 6),
 		badgeBg:   canvas.NewCircle(colPick),
 		badgeIcon: canvas.NewImageFromResource(nil),
+		aiBg:      canvas.NewCircle(withAlpha(colBg, 0xd8)),
+		aiIcon:    canvas.NewImageFromResource(tinted(iconSparkle, theme.ColorNamePrimary)),
+		simBg:     roundedRect(withAlpha(colBg, 0xd8), 6),
+		simIcon:   canvas.NewImageFromResource(tinted(iconStack, theme.ColorNameForeground)),
+		simText:   text("", colText, 10, true),
 		name:      text("", colMuted, 11, false),
 	}
 	t.img.FillMode = canvas.ImageFillStretch
@@ -175,13 +185,23 @@ func newThumbItem() *thumbItem {
 	return t
 }
 
-func (t *thumbItem) set(p *library.Photo, thumb image.Image) {
+// set shows photo p; reviewing marks it as the one the AI is looking at,
+// and sim is its group of similar photos, if any.
+func (t *thumbItem) set(p *library.Photo, thumb image.Image, reviewing bool, sim similarity) {
 	t.img.Image = thumb
 	t.name.Text = p.Name
 	t.img.Translucency = 0
 	t.name.Color = colMuted
 	t.ring.StrokeColor = color.Transparent
 	t.badgeBg.Hidden, t.badgeIcon.Hidden = true, true
+	t.aiBg.Hidden, t.aiIcon.Hidden = !p.ByAI && !reviewing, !p.ByAI && !reviewing
+	t.simBg.Hidden, t.simIcon.Hidden, t.simText.Hidden = sim.size == 0, sim.size == 0, sim.size == 0
+	if sim.copy {
+		t.simBg.FillColor, t.simText.Text, t.simText.Color = colReject, "COPY", colOnColour
+		t.simIcon.Hidden = true
+	} else {
+		t.simBg.FillColor, t.simText.Text, t.simText.Color = withAlpha(colBg, 0xd8), strconv.Itoa(sim.size), colText
+	}
 	switch p.Mark {
 	case library.Pick:
 		t.ring.StrokeColor = colPick
@@ -195,6 +215,9 @@ func (t *thumbItem) set(p *library.Photo, thumb image.Image) {
 		t.badgeIcon.Resource = tinted(iconCross, theme.ColorNameForegroundOnError)
 		t.badgeBg.Hidden, t.badgeIcon.Hidden = false, false
 	}
+	if reviewing {
+		t.ring.StrokeColor = colAccent
+	}
 	for i, s := range t.stars {
 		s.Hidden = i >= p.Rating
 	}
@@ -202,7 +225,8 @@ func (t *thumbItem) set(p *library.Photo, thumb image.Image) {
 }
 
 func (t *thumbItem) CreateRenderer() fyne.WidgetRenderer {
-	objs := []fyne.CanvasObject{t.well, t.img, t.ring, t.badgeBg, t.badgeIcon, t.name}
+	objs := []fyne.CanvasObject{t.well, t.img, t.ring, t.badgeBg, t.badgeIcon, t.aiBg, t.aiIcon,
+		t.simBg, t.simIcon, t.simText, t.name}
 	for _, s := range t.stars {
 		objs = append(objs, s)
 	}
@@ -245,6 +269,29 @@ func (r *thumbRenderer) Layout(size fyne.Size) {
 	t.badgeBg.Resize(fyne.NewSquareSize(badge))
 	t.badgeIcon.Move(bpos.AddXY(4, 4))
 	t.badgeIcon.Resize(fyne.NewSquareSize(badge - 8))
+	apos := pos.AddXY(5, 5)
+	t.aiBg.Move(apos)
+	t.aiBg.Resize(fyne.NewSquareSize(badge))
+	t.aiIcon.Move(apos.AddXY(3, 3))
+	t.aiIcon.Resize(fyne.NewSquareSize(badge - 6))
+
+	// The similar badge: a stack icon and the group's size, or COPY.
+	ts := t.simText.MinSize()
+	cw, ch := ts.Width+10, float32(16)
+	if !t.simIcon.Hidden {
+		cw += 15
+	}
+	cpos := pos.AddXY(5, fit.Height-ch-5)
+	t.simBg.Move(cpos)
+	t.simBg.Resize(fyne.NewSize(cw, ch))
+	x := cpos.X + 5
+	if !t.simIcon.Hidden {
+		t.simIcon.Move(fyne.NewPos(x, cpos.Y+2))
+		t.simIcon.Resize(fyne.NewSquareSize(12))
+		x += 15
+	}
+	t.simText.Move(fyne.NewPos(x, cpos.Y+(ch-ts.Height)/2))
+	t.simText.Resize(ts)
 
 	captionY := float32(thumbPad + thumbH + 6)
 	t.name.Move(fyne.NewPos(thumbPad+2, captionY))

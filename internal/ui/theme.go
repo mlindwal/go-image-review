@@ -7,19 +7,26 @@ import (
 	"fyne.io/fyne/v2/theme"
 )
 
-// The palette is deliberately neutral (no blue or warm cast in the greys) so
-// it doesn't skew how the colours of a photo are perceived.
+// "Studio graphite": every grey is exactly neutral (R = G = B) so nothing
+// skews how the colours of a photo are perceived, and the photo is shown on
+// a mid-dark surround, as in pro photo tools, rather than near-black, which
+// makes photos look brighter and punchier than they are. The greys step up
+// in clear value levels: viewer, wells, chrome, raised controls, borders.
+// Amber is the one accent: ratings, selection and focus.
 var (
-	colBg      = rgb(0x15, 0x16, 0x19)
-	colSurface = rgb(0x1b, 0x1d, 0x21)
-	colRaised  = rgb(0x26, 0x29, 0x2e)
-	colBorder  = rgb(0x2c, 0x2f, 0x35)
-	colViewer  = rgb(0x0f, 0x10, 0x12)
-	colText    = rgb(0xec, 0xed, 0xef)
-	colMuted   = rgb(0x8b, 0x90, 0x99)
-	colAccent  = rgb(0xf5, 0xb5, 0x44)
-	colPick    = rgb(0x46, 0xd1, 0x7d)
-	colReject  = rgb(0xff, 0x66, 0x66)
+	colViewer   = rgb(0x23, 0x23, 0x23) // the surround the photo sits on
+	colBg       = rgb(0x28, 0x28, 0x28) // wells: segmented tracks, inputs
+	colSurface  = rgb(0x30, 0x30, 0x30) // toolbar, filmstrip, footer, dock
+	colRaised   = rgb(0x3d, 0x3d, 0x3d) // chips, keycaps, toasts, placeholders
+	colButton   = rgb(0x46, 0x46, 0x46)
+	colOverlay  = rgb(0x38, 0x38, 0x38) // dialogs and menus, lifted above the chrome
+	colBorder   = rgb(0x4a, 0x4a, 0x4a)
+	colText     = rgb(0xf2, 0xf2, 0xf2)
+	colMuted    = rgb(0xad, 0xad, 0xad)
+	colDisabled = rgb(0x74, 0x74, 0x74)
+	colAccent   = rgb(0xf5, 0xb5, 0x44)
+	colPick     = rgb(0x3e, 0xcf, 0x78)
+	colReject   = rgb(0xf2, 0x62, 0x5f)
 )
 
 func rgb(r, g, b uint8) color.NRGBA { return color.NRGBA{R: r, G: g, B: b, A: 0xff} }
@@ -36,12 +43,14 @@ func (reviewTheme) Color(n fyne.ThemeColorName, _ fyne.ThemeVariant) color.Color
 	switch n {
 	case theme.ColorNameBackground:
 		return colBg
-	case theme.ColorNameButton, theme.ColorNameInputBackground:
-		return colRaised
+	case theme.ColorNameButton:
+		return colButton
+	case theme.ColorNameInputBackground:
+		return colBg
 	case theme.ColorNameDisabledButton, theme.ColorNameHeaderBackground:
 		return colSurface
 	case theme.ColorNameDisabled:
-		return rgb(0x5a, 0x5e, 0x66)
+		return colDisabled
 	case theme.ColorNameForeground:
 		return colText
 	case theme.ColorNamePlaceHolder:
@@ -56,26 +65,34 @@ func (reviewTheme) Color(n fyne.ThemeColorName, _ fyne.ThemeVariant) color.Color
 		theme.ColorNameForegroundOnError, theme.ColorNameForegroundOnWarning:
 		return rgb(0x14, 0x12, 0x0e)
 	case theme.ColorNameFocus:
-		return withAlpha(colAccent, 0x66)
+		return withAlpha(colAccent, 0x80)
 	case theme.ColorNameSelection:
-		return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x16}
+		return withAlpha(colAccent, 0x2e) // the filmstrip's current photo
 	case theme.ColorNameHover:
-		return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x0d}
+		return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x12}
 	case theme.ColorNamePressed:
-		return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x22}
+		return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x26}
 	case theme.ColorNameInputBorder, theme.ColorNameSeparator:
 		return colBorder
 	case theme.ColorNameMenuBackground, theme.ColorNameOverlayBackground:
-		return rgb(0x1f, 0x22, 0x26)
+		return colOverlay
 	case theme.ColorNameScrollBar:
-		return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x38}
+		return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x40}
 	case theme.ColorNameShadow:
-		return color.NRGBA{A: 0x99}
+		return color.NRGBA{A: 0x8c}
 	}
 	return theme.DefaultTheme().Color(n, theme.VariantDark)
 }
 
-func (reviewTheme) Font(s fyne.TextStyle) fyne.Resource { return theme.DefaultTheme().Font(s) }
+func (reviewTheme) Font(s fyne.TextStyle) fyne.Resource {
+	switch {
+	case s.Monospace, s.Symbol, s.Italic:
+		return theme.DefaultTheme().Font(s)
+	case s.Bold:
+		return fontSemiBold
+	}
+	return fontRegular
+}
 
 func (reviewTheme) Icon(n fyne.ThemeIconName) fyne.Resource { return theme.DefaultTheme().Icon(n) }
 
@@ -104,6 +121,11 @@ var (
 	iconCheck = svg("check", `<path fill="#000" d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>`)
 	iconCross = svg("cross", `<path fill="#000"
 		d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>`)
+	iconStack = svg("stack", `<path fill="#000"
+		d="M3 5H1v16c0 1.1.9 2 2 2h16v-2H3V5zm18-4H7c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2zm0 16H7V3h14v14z"/>`)
+	iconSort    = svg("sort", `<path fill="#000" d="M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z"/>`)
+	iconSparkle = svg("sparkle", `<path fill="#000"
+		d="M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z"/>`)
 )
 
 func svg(name, body string) fyne.Resource {

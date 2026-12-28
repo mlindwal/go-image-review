@@ -30,9 +30,11 @@ const (
 	showUnmarked
 	showPicks
 	showRejects
+	showAI      // AI decisions the user hasn't checked yet
+	showSimilar // photos that look like others: bursts, retakes, copies
 )
 
-var filterNames = []string{"All", "Unmarked", "Picks", "Rejects"}
+var filterNames = []string{"All", "Unmarked", "Picks", "Rejects", "By AI", "Similar"}
 
 var shortcuts = []struct {
 	keys []string
@@ -48,6 +50,7 @@ var shortcuts = []struct {
 	{[]string{"Esc"}, "Back to fit"},
 	{[]string{"I"}, "Show / hide the info dock"},
 	{[]string{"E"}, "All EXIF data for this photo"},
+	{[]string{"F"}, "Follow the AI review as it runs"},
 	{[]string{"?"}, "This list"},
 }
 
@@ -69,6 +72,19 @@ type reviewer struct {
 	dockShown bool
 	copyMode  bool // copy picks/rejects out instead of moving them
 	version   string
+	ai        *aiRun // the AI review in progress (see ai.go)
+
+	// filmstrip order and rating filter (see sort.go)
+	sort         sortMode
+	minStars     int                          // show only photos rated at least this
+	maxStars     int                          // and at most this; 0 for no limit
+	ratingAtMost bool                         // the star row sets maxStars rather than minStars
+	dates        map[*library.Photo]time.Time // capture dates, for sorting by date
+	datesLib     *library.Library             // the folder dates belongs to
+
+	// similar photos in the open folder (see similar.go)
+	similar    map[*library.Photo]similarity // nil until they have been looked for
+	similarLib *library.Library              // the folder similar belongs to
 
 	// recent folders (see recent.go)
 	mainMenu   *fyne.MainMenu
@@ -79,22 +95,26 @@ type reviewer struct {
 	gen        int // bumped on every navigation so stale loads are dropped
 
 	// chrome
-	root       *fyne.Container
-	toolbar    *fyne.Container
-	body       *fyne.Container
-	pane       fyne.CanvasObject
-	footer     *fyne.Container
-	title      *canvas.Text
-	subtitle   *canvas.Text
-	segment    fyne.CanvasObject
-	filterBtns []*widget.Button
-	modeBtns   []*widget.Button // Move | Copy
-	picksBtn   *widget.Button
-	rejectsBtn *widget.Button
-	actions    fyne.CanvasObject
-	progress   *progressBar
-	position   *canvas.Text
-	list       *widget.List
+	root          *fyne.Container
+	toolbar       *fyne.Container
+	body          *fyne.Container
+	pane          fyne.CanvasObject
+	footer        *fyne.Container
+	title         *canvas.Text
+	subtitle      *canvas.Text
+	segment       fyne.CanvasObject
+	filterBtns    []*pushButton
+	modeBtns      []*pushButton // Move | Copy
+	picksBtn      *pushButton
+	rejectsBtn    *pushButton
+	aiBtn         *pushButton
+	sortBtn       *pushButton
+	ratingModeBtn *pushButton // ≥ or ≤
+	ratingBar     *starBar
+	actions       fyne.CanvasObject
+	progress      *progressBar
+	position      *canvas.Text
+	list          *widget.List
 
 	// viewer
 	overlay    *fyne.Container
@@ -114,16 +134,21 @@ type reviewer struct {
 	badgeText  *canvas.Text
 	flash      *flash
 	toast      *toast
+	glow       *aiGlow    // rainbow frame while the AI looks at this photo
+	insets     [4]float32 // the image area's current padding: top, bottom, left, right
 
 	// dock
 	dock         fyne.CanvasObject
-	rejectBtn    *widget.Button
-	pickBtn      *widget.Button
+	rejectBtn    *pushButton
+	pickBtn      *pushButton
 	stars        *starBar
 	dockName     *canvas.Text
 	dockChips    *fyne.Container
 	dockExposure *canvas.Text
 	dockGear     *canvas.Text
+	dockAI       *canvas.Text // the AI's verdict and reason
+	dockAIRow    *fyne.Container
+	followBox    *widget.Check // Follow along, while an AI review runs
 }
 
 // Run opens the main window, showing dir unless it is empty, and blocks
@@ -155,6 +180,7 @@ func newReviewer(w fyne.Window) *reviewer {
 		zoomFocus: fyne.NewPos(0.5, 0.5),
 		dockShown: true,
 		copyMode:  fyne.CurrentApp().Preferences().Bool(prefCopyMode),
+		sort:      loadSortMode(),
 	}
 }
 
@@ -171,7 +197,7 @@ func (r *reviewer) layout() fyne.CanvasObject {
 		func(id widget.ListItemID, o fyne.CanvasObject) {
 			p := r.view[id]
 			img := r.thumbs.Get(r.path(p), func() { fyne.Do(func() { r.refreshPhoto(p) }) })
-			o.(*thumbItem).set(p, img)
+			o.(*thumbItem).set(p, img, r.ai != nil && r.ai.current == p, r.similar[p])
 		},
 	)
 	r.list.HideSeparators = true
@@ -180,13 +206,15 @@ func (r *reviewer) layout() fyne.CanvasObject {
 		// the keyboard shortcuts keep working.
 		r.win.Canvas().Unfocus()
 		if id != r.cur {
+			r.pauseFollow()
 			r.cur = id
 			r.show()
 		}
 	}
 	edge := canvas.NewRectangle(colBorder)
 	edge.SetMinSize(fyne.NewSize(1, 0))
-	sidebar := container.NewBorder(nil, nil, nil, edge, container.NewStack(canvas.NewRectangle(colSurface), r.list))
+	sidebar := container.NewBorder(nil, nil, nil, edge, container.NewStack(canvas.NewRectangle(colSurface),
+		container.NewBorder(r.buildFilmstripBar(), nil, nil, nil, r.list)))
 	r.pane = container.NewBorder(nil, nil, sidebar, nil, r.buildViewer())
 
 	r.body = container.NewStack()
@@ -218,8 +246,7 @@ func (r *reviewer) buildToolbar() *fyne.Container {
 	logo.SetMinSize(fyne.NewSquareSize(26))
 	r.title = text("Image Review", colText, 14, true)
 	r.subtitle = text("Cull a shoot in minutes", colMuted, 11, false)
-	open := widget.NewButtonWithIcon("", theme.FolderOpenIcon(), r.chooseDir)
-	open.Importance = widget.LowImportance
+	open := newButton("", theme.FolderOpenIcon(), btnQuiet, r.chooseDir)
 	left := container.NewHBox(
 		container.NewCenter(logo),
 		container.NewCenter(container.New(layout.NewCustomPaddedVBoxLayout(1), r.title, r.subtitle)),
@@ -229,7 +256,8 @@ func (r *reviewer) buildToolbar() *fyne.Container {
 	var segs []fyne.CanvasObject
 	for i := range filterNames {
 		f := filter(i)
-		b := widget.NewButton(filterNames[i], func() { r.setFilter(f) })
+		b := newButton(filterNames[i], nil, btnSegment, func() { r.setFilter(f) })
+		b.Height = 28
 		r.filterBtns = append(r.filterBtns, b)
 		segs = append(segs, b)
 	}
@@ -238,17 +266,19 @@ func (r *reviewer) buildToolbar() *fyne.Container {
 	var modes []fyne.CanvasObject
 	for i, name := range []string{"Move", "Copy"} {
 		copy := i == 1
-		b := widget.NewButton(name, func() { r.setCopyMode(copy) })
+		b := newButton(name, nil, btnSegment, func() { r.setCopyMode(copy) })
+		b.Height = 28
 		r.modeBtns = append(r.modeBtns, b)
 		modes = append(modes, b)
 	}
 	modeSeg := panel(container.New(layout.NewCustomPaddedHBoxLayout(2), modes...), colBg, 10, 3, 3)
-	r.picksBtn = widget.NewButtonWithIcon("", tinted(iconCheck, theme.ColorNameSuccess), func() { r.confirmTransfer(library.Pick) })
-	r.rejectsBtn = widget.NewButtonWithIcon("", tinted(iconCross, theme.ColorNameError), func() { r.confirmTransfer(library.Reject) })
-	r.actions = container.NewHBox(container.NewCenter(modeSeg), container.NewCenter(r.picksBtn), container.NewCenter(r.rejectsBtn))
+	r.picksBtn = newButton("", tinted(iconCheck, theme.ColorNameSuccess), btnTintPick, func() { r.confirmTransfer(library.Pick) })
+	r.rejectsBtn = newButton("", tinted(iconCross, theme.ColorNameError), btnTintReject, func() { r.confirmTransfer(library.Reject) })
+	r.aiBtn = newButton("AI review", tinted(iconSparkle, theme.ColorNamePrimary), btnTintAI, r.aiButtonTapped)
+	r.actions = container.NewHBox(container.NewCenter(r.aiBtn), container.NewCenter(modeSeg),
+		container.NewCenter(r.picksBtn), container.NewCenter(r.rejectsBtn))
 
-	help := widget.NewButtonWithIcon("", theme.HelpIcon(), r.showHelp)
-	help.Importance = widget.LowImportance
+	help := newButton("", theme.HelpIcon(), btnQuiet, r.showHelp)
 	right := container.NewHBox(r.actions, container.NewCenter(help))
 
 	bar := container.NewBorder(nil, nil, left, right, container.NewCenter(r.segment))
@@ -277,6 +307,24 @@ func (r *reviewer) buildFooter() *fyne.Container {
 	return container.New(layout.NewCustomPaddedVBoxLayout(0), line, bar)
 }
 
+// buildFilmstripBar is the bar above the filmstrip: the rating filter on the
+// left, the sort order on the right.
+func (r *reviewer) buildFilmstripBar() fyne.CanvasObject {
+	r.ratingModeBtn = newButton("≥", nil, btnQuiet, r.toggleRatingMode)
+	r.ratingModeBtn.Height = 28
+	r.ratingBar = newStarBar(13, r.setRatingStars)
+	r.updateRatingControls()
+	r.sortBtn = newButton(sortLabel(r.sort), tinted(iconSort, theme.ColorNameForeground), btnQuiet, r.showSortMenu)
+	r.sortBtn.Height = 28
+	bar := container.NewBorder(nil, nil,
+		container.New(layout.NewCustomPaddedHBoxLayout(4), r.ratingModeBtn, container.NewCenter(r.ratingBar)),
+		r.sortBtn)
+	line := canvas.NewRectangle(colBorder)
+	line.SetMinSize(fyne.NewSize(0, 1))
+	return container.New(layout.NewCustomPaddedVBoxLayout(0),
+		container.New(layout.NewCustomPaddedLayout(6, 6, 12, 4), bar), line)
+}
+
 func (r *reviewer) buildWelcome() fyne.CanvasObject {
 	logo := canvas.NewImageFromResource(tinted(iconAperture, theme.ColorNamePrimary))
 	logo.SetMinSize(fyne.NewSquareSize(92))
@@ -284,8 +332,8 @@ func (r *reviewer) buildWelcome() fyne.CanvasObject {
 	title.Alignment = fyne.TextAlignCenter
 	sub := text("or open one to start culling. Your picks are saved as you go.", colMuted, 14, false)
 	sub.Alignment = fyne.TextAlignCenter
-	open := widget.NewButtonWithIcon("Open folder", theme.FolderOpenIcon(), r.chooseDir)
-	open.Importance = widget.HighImportance
+	open := newButton("Open folder", theme.FolderOpenIcon(), btnPrimary, r.chooseDir)
+	open.Height = 38
 
 	gap := func(h float32) fyne.CanvasObject {
 		s := canvas.NewRectangle(color.Transparent)
@@ -315,7 +363,8 @@ func (r *reviewer) buildViewer() fyne.CanvasObject {
 	r.prevImg.Hide()
 	r.fadeKick = canvas.NewRectangle(color.Transparent)
 	fitTap := newTapArea(r.zoomAt, nil)
-	r.imageArea = container.New(r.imageInsets(), r.fitImg, r.prevImg, r.fadeKick, fitTap)
+	r.insets = r.imageInsets()
+	r.imageArea = container.New(paddedLayout(r.insets), r.fitImg, r.prevImg, r.fadeKick, fitTap)
 
 	r.fullImg = canvas.NewImageFromImage(nil)
 	r.fullImg.FillMode = canvas.ImageFillStretch
@@ -345,13 +394,16 @@ func (r *reviewer) buildViewer() fyne.CanvasObject {
 	), withAlpha(colBg, 0xe8), 15, 4, 12)
 	r.zoomPill.Hide()
 
+	r.glow = newAIGlow(r.photoFrame)
+
 	top := container.NewHBox(r.badge, layout.NewSpacer(), r.zoomPill)
 	bottom := container.NewHBox(layout.NewSpacer(), r.dock, layout.NewSpacer())
-	r.overlay = container.New(layout.NewCustomPaddedLayout(16, 16, 16, 16), container.NewBorder(top, bottom, nil, nil))
+	r.overlay = container.New(r.overlayLayout(), container.NewBorder(top, bottom, nil, nil))
 
 	return container.NewStack(
 		canvas.NewRectangle(colViewer),
 		r.imageArea,
+		r.glow.layer,
 		r.zoomScroll,
 		r.msgBox,
 		r.flash.layer,
@@ -360,28 +412,66 @@ func (r *reviewer) buildViewer() fyne.CanvasObject {
 	)
 }
 
-// imageInsets keeps the photo clear of the dock, so it never covers the frame.
-func (r *reviewer) imageInsets() fyne.Layout {
-	bottom := float32(12)
+// imageInsets keeps the photo clear of the dock, so it never covers the
+// frame, with room all round for the AI review's line (glowOut).
+func (r *reviewer) imageInsets() [4]float32 {
+	edge := float32(12)
+	bottom := edge
 	if r.dock != nil && r.dockShown {
-		bottom = r.dock.MinSize().Height + 32
+		bottom = r.dock.MinSize().Height + 16 + max(16, edge)
 	}
-	return layout.NewCustomPaddedLayout(12, bottom, 12, 12)
+	return [4]float32{edge, bottom, edge, edge}
+}
+
+func paddedLayout(in [4]float32) fyne.Layout {
+	return layout.NewCustomPaddedLayout(in[0], in[1], in[2], in[3])
+}
+
+// overlayLayout keeps the badges inside the photo's margin.
+func (r *reviewer) overlayLayout() fyne.Layout {
+	edge := r.insets[0] + 4
+	return layout.NewCustomPaddedLayout(edge, 16, edge, edge)
+}
+
+// relayoutImage re-applies imageInsets if they changed.
+func (r *reviewer) relayoutImage() {
+	in := r.imageInsets()
+	if in == r.insets || r.imageArea == nil {
+		return
+	}
+	r.insets = in
+	r.imageArea.Layout = paddedLayout(in)
+	relayout(r.imageArea)
+	r.overlay.Layout = r.overlayLayout()
+	relayout(r.overlay)
 }
 
 func (r *reviewer) buildDock() fyne.CanvasObject {
-	r.rejectBtn = widget.NewButtonWithIcon("", tinted(iconCross, theme.ColorNameError), func() { r.toggleMark(library.Reject) })
-	r.pickBtn = widget.NewButtonWithIcon("", tinted(iconCheck, theme.ColorNameSuccess), func() { r.toggleMark(library.Pick) })
+	r.rejectBtn = newButton("", tinted(iconCross, theme.ColorNameError), btnNormal, func() { r.toggleMark(library.Reject) })
+	r.pickBtn = newButton("", tinted(iconCheck, theme.ColorNameSuccess), btnNormal, func() { r.toggleMark(library.Pick) })
+	r.rejectBtn.Height, r.pickBtn.Height = 36, 36
 	r.stars = newStarBar(18, r.rate)
 
 	r.dockName = text("", colText, 13, true)
 	r.dockChips = container.New(layout.NewCustomPaddedHBoxLayout(4))
 	r.dockExposure = text("", colText, 12, false)
 	r.dockGear = text("", colMuted, 11, false)
+	r.dockAI = text("", colAccent, 11, false)
+	aiIcon := canvas.NewImageFromResource(tinted(iconSparkle, theme.ColorNamePrimary))
+	aiIcon.SetMinSize(fyne.NewSquareSize(12))
+	r.followBox = widget.NewCheck("Follow along", r.setFollow)
+	r.followBox.Hide()
+	// Hold the line at the checkbox's height so the dock doesn't change
+	// size when a review starts or ends.
+	strut := canvas.NewRectangle(color.Transparent)
+	strut.SetMinSize(fyne.NewSize(0, r.followBox.MinSize().Height))
+	r.dockAIRow = container.New(layout.NewCustomPaddedHBoxLayout(5),
+		strut, container.NewCenter(aiIcon), container.NewCenter(r.dockAI), layout.NewSpacer(), r.followBox)
+	r.dockAIRow.Hide()
 	minWidth := canvas.NewRectangle(color.Transparent)
 	minWidth.SetMinSize(fyne.NewSize(380, 0))
 	info := container.NewStack(minWidth, container.New(layout.NewCustomPaddedVBoxLayout(3),
-		container.NewHBox(r.dockName, container.NewCenter(r.dockChips)), r.dockExposure, r.dockGear))
+		container.NewHBox(r.dockName, container.NewCenter(r.dockChips)), r.dockExposure, r.dockGear, r.dockAIRow))
 
 	vsep := func() fyne.CanvasObject {
 		sep := canvas.NewRectangle(colBorder)
@@ -390,8 +480,7 @@ func (r *reviewer) buildDock() fyne.CanvasObject {
 	}
 	actions := container.New(layout.NewCustomPaddedHBoxLayout(10),
 		r.rejectBtn, container.NewCenter(r.stars), r.pickBtn)
-	exifBtn := widget.NewButtonWithIcon("All EXIF", theme.InfoIcon(), r.showExif)
-	exifBtn.Importance = widget.LowImportance
+	exifBtn := newButton("All EXIF", theme.InfoIcon(), btnQuiet, r.showExif)
 	content := container.New(layout.NewCustomPaddedHBoxLayout(16),
 		container.NewCenter(actions), vsep(), info, vsep(), container.NewCenter(exifBtn))
 	return panel(content, withAlpha(colSurface, 0xf4), 16, 10, 14)
@@ -433,6 +522,8 @@ func (r *reviewer) typedRune(ch rune) {
 		r.toggleDock()
 	case 'e':
 		r.showExif()
+	case 'f':
+		r.toggleFollow()
 	case '?':
 		r.showHelp()
 	case '0', '1', '2', '3', '4', '5':
@@ -466,11 +557,14 @@ func (r *reviewer) openDir(dir string) {
 		return
 	}
 	r.flushPosition() // of the folder being left
+	r.stopAIReview()
 	resume := r.resumePoint(lib)
 	r.setRecent(withRecent(r.recent(), dir, time.Now()))
 	r.lib = lib
 	r.updateRecentMenu()
 	r.cur = 0
+	r.minStars, r.maxStars = 0, 0 // each folder starts with every photo showing
+	r.updateRatingControls()
 	r.setZoom(false)
 	r.win.SetTitle("Image Review — " + dir)
 	r.title.Text = filepath.Base(dir)
@@ -483,6 +577,7 @@ func (r *reviewer) openDir(dir string) {
 	relayout(r.root)
 	r.updateCounts()
 	r.rebuildView(resume, false)
+	r.findSimilar()
 	switch {
 	case lib.RawOnly > 0:
 		r.toast.show(fmt.Sprintf("%d RAW-only shot(s) skipped: no JPEG to preview", lib.RawOnly))
@@ -497,6 +592,7 @@ func (r *reviewer) closeFolder() {
 		return
 	}
 	r.flushPosition()
+	r.stopAIReview()
 	r.setZoom(false)
 	r.lib, r.view, r.index, r.cur = nil, nil, map[*library.Photo]int{}, 0
 	r.list.Refresh()
@@ -525,6 +621,9 @@ func (r *reviewer) current() *library.Photo {
 }
 
 func (r *reviewer) matches(p *library.Photo) bool {
+	if !r.inRatingRange(p) {
+		return false
+	}
 	switch r.filter {
 	case showUnmarked:
 		return p.Mark == library.Unmarked
@@ -532,6 +631,11 @@ func (r *reviewer) matches(p *library.Photo) bool {
 		return p.Mark == library.Pick
 	case showRejects:
 		return p.Mark == library.Reject
+	case showAI:
+		return p.ByAI
+	case showSimilar:
+		_, ok := r.similar[p]
+		return ok
 	}
 	return true
 }
@@ -550,12 +654,15 @@ func (r *reviewer) rebuildView(anchor *library.Photo, advance bool) {
 		return
 	}
 	r.view = nil
-	r.index = map[*library.Photo]int{}
 	for _, p := range r.lib.Photos {
 		if r.matches(p) {
-			r.index[p] = len(r.view)
 			r.view = append(r.view, p)
 		}
+	}
+	r.sortView()
+	r.index = make(map[*library.Photo]int, len(r.view))
+	for i, p := range r.view {
+		r.index[p] = i
 	}
 	if i, ok := r.index[anchor]; ok {
 		r.cur = i
@@ -566,6 +673,23 @@ func (r *reviewer) rebuildView(anchor *library.Photo, advance bool) {
 	r.cur = max(0, min(r.cur, len(r.view)-1))
 	r.list.Refresh()
 	r.show()
+	r.revealInList(r.cur)
+}
+
+// revealInList scrolls the filmstrip so photo i sits near the middle with
+// its neighbours in view. Selecting it only scrolls it to the nearest edge,
+// so a filmstrip that is being followed (or re-sorted, or filtered) would
+// otherwise keep the current photo pinned to the edge with the next ones out
+// of sight. Scrolling to the photos k either side of it brings them all in.
+func (r *reviewer) revealInList(i int) {
+	n, height := len(r.view), r.list.Size().Height
+	if i < 0 || i >= n || height <= 0 {
+		return
+	}
+	perView := int(height / (thumbPad + thumbH + 26 + theme.Padding()))
+	k := max(0, (perView-1)/2)
+	r.list.ScrollTo(max(0, i-k))
+	r.list.ScrollTo(min(n-1, i+k))
 }
 
 func (r *reviewer) refreshPhoto(p *library.Photo) {
@@ -580,22 +704,54 @@ func (r *reviewer) updateCounts() {
 	}
 	picks, rejects, unmarked := r.lib.Counts()
 	total := len(r.lib.Photos)
-	for i, n := range []int{total, unmarked, picks, rejects} {
+	byAI := r.lib.CountByAI(library.Unmarked)
+	var shown [6]int // what each filter shows, with the rating filter applied
+	for _, p := range r.lib.Photos {
+		if !r.inRatingRange(p) {
+			continue
+		}
+		shown[showAll]++
+		switch p.Mark {
+		case library.Unmarked:
+			shown[showUnmarked]++
+		case library.Pick:
+			shown[showPicks]++
+		case library.Reject:
+			shown[showRejects]++
+		}
+		if p.ByAI {
+			shown[showAI]++
+		}
+		if _, ok := r.similar[p]; ok {
+			shown[showSimilar]++
+		}
+	}
+	for i, n := range shown {
 		b := r.filterBtns[i]
-		b.SetText(fmt.Sprintf("%s  %d", filterNames[i], n))
-		b.Importance = widget.LowImportance
+		b.Detail = fmt.Sprint(n)
+		b.Kind = btnSegment
 		if filter(i) == r.filter {
-			b.Importance = widget.MediumImportance
+			b.Kind = btnSegmentOn
+		}
+		// By AI and Similar are only there while they have something to show.
+		if (filter(i) == showAI && byAI == 0 || filter(i) == showSimilar && len(r.similar) == 0) && r.filter != filter(i) {
+			b.Hide()
+		} else {
+			b.Show()
 		}
 		b.Refresh()
 	}
 	r.progress.Set(picks, rejects, total)
 	r.subtitle.Text = fmt.Sprintf("%d photos  ·  %d reviewed", total, total-unmarked)
+	if byAI > 0 {
+		r.subtitle.Text += fmt.Sprintf("  ·  %d by AI to check", byAI)
+	}
 	r.subtitle.Refresh()
 	for i, b := range r.modeBtns {
-		b.Importance = widget.LowImportance
 		if (i == 1) == r.copyMode {
-			b.Importance = widget.MediumImportance
+			b.SetKind(btnSegmentOn)
+		} else {
+			b.SetKind(btnSegment)
 		}
 	}
 	r.setTransferButton(r.picksBtn, library.Pick, picks)
@@ -609,7 +765,7 @@ func relayout(c *fyne.Container) {
 	c.Layout.Layout(c.Objects, c.Size())
 }
 
-func (r *reviewer) setTransferButton(b *widget.Button, m library.Mark, n int) {
+func (r *reviewer) setTransferButton(b *pushButton, m library.Mark, n int) {
 	b.SetText(r.transferLabel(m, n))
 	if n == 0 {
 		b.Disable()
@@ -661,6 +817,7 @@ func (r *reviewer) step(delta int) {
 	if len(r.view) == 0 {
 		return
 	}
+	r.pauseFollow()
 	next := max(0, min(r.cur+delta, len(r.view)-1))
 	if next != r.cur {
 		r.cur = next
@@ -683,18 +840,27 @@ func (r *reviewer) setMark(m library.Mark) {
 		return
 	}
 	_, _, before := r.lib.Counts()
+	aiBefore := r.lib.CountByAI(library.Unmarked)
 	p.Mark = m
+	p.ByAI = false // the user has checked it
 	r.save()
+	r.flashMark(m)
+	r.updateCounts()
+	r.rebuildView(p, m != library.Unmarked)
+	if _, _, after := r.lib.Counts(); before > 0 && after == 0 {
+		r.celebrate()
+	} else if aiBefore > 0 && r.lib.CountByAI(library.Unmarked) == 0 && r.ai == nil {
+		r.toast.show("All AI decisions checked")
+	}
+}
+
+// flashMark pops the big check or cross over the photo.
+func (r *reviewer) flashMark(m library.Mark) {
 	switch m {
 	case library.Pick:
 		r.flash.play(tinted(iconCheck, theme.ColorNameForegroundOnSuccess), colPick)
 	case library.Reject:
 		r.flash.play(tinted(iconCross, theme.ColorNameForegroundOnError), colReject)
-	}
-	r.updateCounts()
-	r.rebuildView(p, m != library.Unmarked)
-	if _, _, after := r.lib.Counts(); before > 0 && after == 0 {
-		r.celebrate()
 	}
 }
 
@@ -704,9 +870,17 @@ func (r *reviewer) rate(n int) {
 		return
 	}
 	p.Rating = n
+	wasAI := p.ByAI
+	p.ByAI = false // the user has checked it
 	r.save()
 	r.stars.SetRating(n)
 	r.refreshPhoto(p)
+	if wasAI {
+		// It stays in the By AI view until the user moves on, so they can
+		// still pick or reject it.
+		r.updateCounts()
+		r.updateDock(p)
+	}
 }
 
 func (r *reviewer) save() {
@@ -722,6 +896,7 @@ func (r *reviewer) show() {
 	r.gen++
 	p := r.current()
 	r.updateDock(p)
+	r.updateAIGlow()
 	if p == nil {
 		if r.fade != nil {
 			r.fade.Stop()
@@ -738,8 +913,18 @@ func (r *reviewer) show() {
 			r.viewerMsg.Text = ""
 		case len(r.lib.Photos) == 0:
 			r.viewerMsg.Text = "No JPEG or PNG photos in this folder."
+		case r.minStars > 0 || r.maxStars > 0:
+			r.viewerMsg.Text = fmt.Sprintf("No %s rated %s. Change the rating filter above the filmstrip to show more.",
+				[]string{"photos", "unmarked photos", "picks", "rejects", "AI decisions to check", "similar photos"}[r.filter],
+				ratingRangeText(r.minStars, r.maxStars))
 		case r.filter == showUnmarked:
 			r.viewerMsg.Text = "Nothing left to review. Nice work!"
+		case r.filter == showSimilar && r.similar == nil:
+			r.viewerMsg.Text = "Looking for similar photos…"
+		case r.filter == showSimilar:
+			r.viewerMsg.Text = "No similar photos in this folder."
+		case r.filter == showAI:
+			r.viewerMsg.Text = "No AI decisions left to check."
 		default:
 			r.viewerMsg.Text = "No " + strings.ToLower(filterNames[r.filter]) + " yet."
 		}
@@ -843,23 +1028,59 @@ func (r *reviewer) updateDock(p *library.Photo) {
 	for _, s := range p.Sidecars {
 		r.dockChips.Add(chip(strings.TrimPrefix(strings.ToUpper(filepath.Ext(s)), ".")))
 	}
+	if c := r.similarChip(p); c != nil {
+		r.dockChips.Add(c)
+	}
 	r.dockChips.Refresh()
 	r.stars.SetRating(p.Rating)
 
-	r.pickBtn.Importance, r.rejectBtn.Importance = widget.MediumImportance, widget.MediumImportance
+	pickKind, rejectKind := btnNormal, btnNormal
+	prefix := ""
+	if p.ByAI {
+		prefix = "AI "
+	}
 	switch p.Mark {
 	case library.Pick:
-		r.pickBtn.Importance = widget.SuccessImportance
-		r.showBadge(colPick, iconCheck, theme.ColorNameForegroundOnSuccess, "PICK")
+		pickKind = btnPickOn
+		r.showBadge(colPick, iconCheck, theme.ColorNameForegroundOnSuccess, prefix+"PICK")
 	case library.Reject:
-		r.rejectBtn.Importance = widget.DangerImportance
-		r.showBadge(colReject, iconCross, theme.ColorNameForegroundOnError, "REJECT")
+		rejectKind = btnRejectOn
+		r.showBadge(colReject, iconCross, theme.ColorNameForegroundOnError, prefix+"REJECT")
 	default:
 		r.badge.Hide()
 	}
-	r.pickBtn.Refresh()
-	r.rejectBtn.Refresh()
+	r.updateDockAI(p)
+	r.pickBtn.SetKind(pickKind)
+	r.rejectBtn.SetKind(rejectKind)
 	r.overlay.Refresh()
+}
+
+// updateDockAI shows what the AI makes of the photo under the camera data.
+// The line is there for every photo while the AI is in use, so the dock
+// keeps its height (and the photo its size) from one photo to the next.
+func (r *reviewer) updateDockAI(p *library.Photo) {
+	switch {
+	case r.ai != nil && r.ai.current == p:
+		r.dockAI.Text, r.dockAI.Color = "AI is looking at this photo…", colAccent
+	case p.AI != nil:
+		r.dockAI.Text, r.dockAI.Color = aiSummary(p.AI), colAccent
+	default:
+		r.dockAI.Text, r.dockAI.Color = "Not reviewed by AI yet", colMuted
+	}
+	r.dockAI.Refresh()
+	if r.aiLayout() {
+		r.dockAIRow.Show()
+	} else {
+		r.dockAIRow.Hide()
+	}
+	if r.ai != nil {
+		r.followBox.Checked = r.ai.follow // not SetChecked, which would call setFollow
+		r.followBox.Show()
+		r.followBox.Refresh()
+	} else {
+		r.followBox.Hide()
+	}
+	r.relayoutImage()
 }
 
 func (r *reviewer) showBadge(c color.NRGBA, icon fyne.Resource, fg fyne.ThemeColorName, label string) {
@@ -899,11 +1120,27 @@ func (r *reviewer) toggleDock() {
 	} else {
 		r.dock.Hide()
 	}
-	r.imageArea.Layout = r.imageInsets()
-	relayout(r.imageArea)
+	r.relayoutImage()
 }
 
 // ---- zoom ------------------------------------------------------------------
+
+// photoFrame is where the fitted photo is drawn, relative to the viewer.
+func (r *reviewer) photoFrame() (fyne.Position, fyne.Size, bool) {
+	img := r.fitImg.Image
+	if img == nil || r.zoomed {
+		return fyne.Position{}, fyne.Size{}, false
+	}
+	b, box := img.Bounds(), r.fitImg.Size()
+	if b.Dx() == 0 || b.Dy() == 0 || box.Width <= 0 || box.Height <= 0 {
+		return fyne.Position{}, fyne.Size{}, false
+	}
+	scale := min(box.Width/float32(b.Dx()), box.Height/float32(b.Dy()))
+	size := fyne.NewSize(float32(b.Dx())*scale, float32(b.Dy())*scale)
+	pos := r.imageArea.Position().Add(r.fitImg.Position()).
+		AddXY((box.Width-size.Width)/2, (box.Height-size.Height)/2)
+	return pos, size, true
+}
 
 // zoomAt zooms to 100% centred on pos, a point in the fitted view.
 func (r *reviewer) zoomAt(pos fyne.Position) {
@@ -1003,10 +1240,10 @@ func (r *reviewer) celebrate() {
 
 	// Offer the natural next steps right here, in the current move/copy mode.
 	var d *dialog.CustomDialog
-	buttons := []fyne.CanvasObject{widget.NewButton("Not now", func() { d.Hide() })}
+	buttons := []fyne.CanvasObject{newButton("Not now", nil, btnNormal, func() { d.Hide() })}
 	offer := func(m library.Mark, n int, icon fyne.Resource) {
 		if n > 0 {
-			buttons = append(buttons, widget.NewButtonWithIcon(r.transferLabel(m, n), icon, func() {
+			buttons = append(buttons, newButton(r.transferLabel(m, n), icon, btnNormal, func() {
 				d.Hide()
 				r.transfer(m)
 			}))
@@ -1015,7 +1252,7 @@ func (r *reviewer) celebrate() {
 	offer(library.Pick, picks, tinted(iconCheck, theme.ColorNameSuccess))
 	offer(library.Reject, rejects, tinted(iconCross, theme.ColorNameError))
 	if len(buttons) > 1 {
-		buttons[len(buttons)-1].(*widget.Button).Importance = widget.HighImportance
+		buttons[len(buttons)-1].(*pushButton).Kind = btnPrimary
 	}
 	d = dialog.NewCustomWithoutButtons("Review complete", content, r.win)
 	d.SetButtons(buttons)
@@ -1049,6 +1286,13 @@ func (r *reviewer) confirmTransfer(m library.Mark) {
 		msg = fmt.Sprintf("Move %s RAW/sidecar files\ninto %s?\n\n"+
 			"Nothing is deleted; you can move them back at any time.", what, where)
 	}
+	if k := r.lib.CountByAI(m); k > 0 {
+		verb := "were"
+		if k == 1 {
+			verb = "was"
+		}
+		msg += fmt.Sprintf("\n\n%d of them %s chosen by the AI and not checked yet.", k, verb)
+	}
 	d := dialog.NewConfirm(r.transferLabel(m, n), msg, func(ok bool) {
 		if ok {
 			r.transfer(m)
@@ -1060,6 +1304,7 @@ func (r *reviewer) confirmTransfer(m library.Mark) {
 }
 
 func (r *reviewer) transfer(m library.Mark) {
+	r.stopAIReview() // it would be reviewing files that are about to move
 	n := r.lib.Count(m)
 	done, err := r.lib.Transfer(m, r.copyMode)
 	past := "Moved"
@@ -1129,7 +1374,7 @@ func (r *reviewer) showExif() {
 	search.OnChanged = render
 
 	var d *dialog.CustomDialog
-	copyAll := widget.NewButtonWithIcon("Copy all", theme.ContentCopyIcon(), func() {
+	copyAll := newButton("Copy all", theme.ContentCopyIcon(), btnNormal, func() {
 		var b strings.Builder
 		for _, row := range rows {
 			fmt.Fprintf(&b, "%s\t%s\n", row.Name, row.Value)
@@ -1137,8 +1382,7 @@ func (r *reviewer) showExif() {
 		fyne.CurrentApp().Clipboard().SetContent(b.String())
 		r.toast.show("EXIF data copied to the clipboard")
 	})
-	done := widget.NewButton("Done", func() { d.Hide() })
-	done.Importance = widget.HighImportance
+	done := newButton("Done", nil, btnPrimary, func() { d.Hide() })
 
 	scroll := container.NewVScroll(body)
 	content := container.NewBorder(container.New(layout.NewCustomPaddedLayout(0, 6, 0, 0), search), nil, nil, nil, scroll)
